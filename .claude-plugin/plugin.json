@@ -1,0 +1,18 @@
+{
+  "name": "memory-graph",
+  "version": "0.1.0",
+  "description": "Auto-build project knowledge graph & visual mind map from Claude Code sessions. Extracts architecture decisions, file changes, bugs, and risks — publishes as an interactive SVG mind map via Artifact.",
+  "author": {
+    "name": "sigma.yang"
+  },
+  "license": "MIT",
+  "keywords": [
+    "knowledge-graph",
+    "mind-map",
+    "project-tracking",
+    "session-history",
+    "architecture"
+  ],
+  "homepage": "https://github.com/sigma-yang/memory-graph",
+  "repository": "https://github.com/sigma-yang/memory-graph"
+}

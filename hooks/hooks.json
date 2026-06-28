@@ -1,0 +1,25 @@
+{
+  "description": "memory-graph: auto-summarize every session into a MemoryGraph knowledge graph and mind map",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks-handlers/session-start.sh\""
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks-handlers/stop.sh\""
+          }
+        ]
+      }
+    ]
+  }
+}

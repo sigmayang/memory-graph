@@ -1,0 +1,349 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PROJECT_NAME — Memory Graph</title>
+<style>
+:root {
+  --bg:#f7f7f5;--text:#2c2c2c;--muted:#999;--border:#e8e8e6;
+  --node-bg:#fff;--conn:#d5d5d0;--tb-bg:rgba(255,255,255,.94);--sh:0 1px 3px rgba(0,0,0,.07);
+  --root-bg:#2d2d2d;--root-text:#fff;
+  --pal-0-accent:#6366f1;--pal-1-accent:#8b5cf6;--pal-2-accent:#06b6d4;
+  --pal-3-accent:#10b981;--pal-4-accent:#f59e0b;--pal-5-accent:#78716c;
+  --pal-6-accent:#ef4444;--pal-7-accent:#22c55e;
+}
+@media (prefers-color-scheme:dark){
+:root {
+  --bg:#1c1c1c;--text:#e0e0e0;--muted:#666;--border:#2e2e2e;
+  --node-bg:#262626;--conn:#3a3a3a;--tb-bg:rgba(30,30,30,.94);--sh:0 1px 3px rgba(0,0,0,.35);
+  --root-bg:#3b3b3b;--root-text:#fff;
+  --pal-0-accent:#818cf8;--pal-1-accent:#a78bfa;--pal-2-accent:#22d3ee;
+  --pal-3-accent:#34d399;--pal-4-accent:#fb923c;--pal-5-accent:#a8a29e;
+  --pal-6-accent:#f87171;--pal-7-accent:#4ade80;
+}
+}
+*{margin:0;padding:0;box-sizing:border-box;}
+body{background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",system-ui,sans-serif;overflow:hidden;height:100vh;width:100vw;display:flex;flex-direction:column;}
+
+#tabbar{display:flex;gap:4px;padding:8px 10px 0;background:var(--tb-bg);border-bottom:1px solid var(--border);overflow-x:auto;flex-shrink:0;z-index:20;}
+#tabbar button{flex-shrink:0;padding:7px 16px;border:1px solid transparent;border-radius:8px 8px 0 0;font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",system-ui,sans-serif;color:var(--muted);background:none;cursor:pointer;white-space:nowrap;transition:all .15s;margin-bottom:-1px;}
+#tabbar button:hover{color:var(--text);}
+#tabbar button.active{color:var(--text);background:var(--bg);border-color:var(--border);font-weight:600;}
+
+#wrap{flex:1;position:relative;overflow:hidden;min-height:0;}
+#svg{display:block;width:100%;height:100%;cursor:grab;}
+#svg.panning{cursor:grabbing;}
+
+#toolbar{position:fixed;bottom:24px;right:16px;z-index:10;display:flex;gap:8px;}
+#toolbar button{width:32px;height:32px;border-radius:8px;border:1px solid var(--border);background:var(--tb-bg);color:var(--muted);font-size:15px;cursor:pointer;box-shadow:var(--sh);display:flex;align-items:center;justify-content:center;transition:all .15s;}
+#toolbar button:hover{color:var(--text);}
+#info{position:fixed;bottom:24px;left:16px;z-index:10;font-size:11px;color:var(--muted);visibility:hidden;}
+</style>
+</head>
+<body>
+
+<div id="tabbar"></div>
+<div id="wrap"><svg id="svg"></svg></div>
+
+<div id="info">拖拽平移 · 滚轮缩放 · 点击折叠</div>
+<div id="toolbar">
+  <button id="zo" title="放大">+</button>
+  <button id="zi" title="缩小">−</button>
+  <button id="rz" title="重置">⟳</button>
+  <button id="ft" title="适应窗口">⊡</button>
+  <button id="ct" title="居中">⊙</button>
+</div>
+
+<script type="application/json" id="data">
+{"root":{"topic":"PROJECT_NAME","children":[]}}
+</script>
+
+<script>
+// ═══════════════════════════════════════════════════════════════════
+//  Mind Map — root-centered, dynamic palette, tabbed
+// ═══════════════════════════════════════════════════════════════════
+
+var NS='http://www.w3.org/2000/svg',S=document.getElementById('svg');
+var HGAP=56,PADX=18,PADY=12,LH=18,FS=13,FS0=17,FS1=14,MAXW=320,MINW=70,RX=7,BW=.55,ACC=3;
+// depth-dependent vgap(n.depth): more space between top-level siblings, tighter at leaf level
+function vgap(d){return d===0?12:d===1?8:6;}
+var dataRoot=null,layoutRoot=null,t={dx:0,dy:0,scale:1},collapsed={},VW=1200,activeTab='overview';
+var PAL=['--pal-0-accent','--pal-1-accent','--pal-2-accent','--pal-3-accent','--pal-4-accent','--pal-5-accent','--pal-6-accent','--pal-7-accent'];
+
+// text measure — cached hidden element
+var _mt=null;
+function getMt(){
+  if(_mt&&_mt.parentNode)return _mt;
+  _mt=document.createElementNS(NS,'text');
+  _mt.setAttribute('font-family','-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",system-ui,sans-serif');
+  _mt.setAttribute('y','0'); _mt.setAttribute('x','0');
+  S.appendChild(_mt);
+  return _mt;
+}
+function tw(tx,sz){
+  var el=getMt();
+  el.setAttribute('font-size',(sz||FS)); el.textContent=tx;
+  try{var w=el.getBBox().width; if(w>0)return w;}catch(e){}
+  // fallback: estimate from character widths
+  var n=0;
+  for(var i=0;i<tx.length;i++){
+    var c=tx.charCodeAt(i);
+    n+= (c>127||(c>=0x4e00&&c<=0x9fff))? (sz||FS)*0.9 : (sz||FS)*0.55;
+  }
+  return n;
+}
+
+// build layout tree
+function build(data,depth,path){
+  var topic=data.topic||'',lines=topic.split('\n');
+  var fz=depth===0?FS0:(depth===1?FS1:FS);
+  var ws=[],i;
+  for(i=0;i<lines.length;i++) ws.push(tw(lines[i],fz));
+  var tw2=Math.max(Math.min(Math.max.apply(null,ws),MAXW),MINW);
+  var w=tw2+PADX*2, h=lines.length*LH+PADY*2;
+  var palIdx=-1;
+  if(depth===1){var idx=parseInt(path.split('/')[1]||'0');palIdx=idx%8;}
+  var n={data:data,topic:topic,lines:lines,fontSize:fz,w:w,h:h,depth:depth,path:path,palIdx:palIdx,children:[],subtreeH:h,x:0,y:0,collapsed:!!collapsed[path]};
+  var kids=data.children||[];
+  for(i=0;i<kids.length;i++){
+    var child=build(kids[i],depth+1,path+'/'+i);
+    if(child.depth>1)child.palIdx=palIdx>=0?palIdx:child.palIdx;
+    n.children.push(child);
+  }
+  if(!n.collapsed&&n.children.length>0){
+    var s=0;for(i=0;i<n.children.length;i++)s+=n.children[i].subtreeH;
+    s+=(n.children.length-1)*vgap(n.depth); n.subtreeH=Math.max(n.h,s);
+  }
+  return n;
+}
+
+// position — root centered, children split left/right
+function posRoot(n,cx,cy){
+  n.x=cx-n.w/2; n.y=cy-n.h/2;
+  if(n.collapsed||n.children.length===0)return;
+  var kids=n.children, mid=Math.ceil(kids.length/2);
+  var rk=kids.slice(0,mid), lk=kids.slice(mid);
+  var rH=0,i;for(i=0;i<rk.length;i++)rH+=rk[i].subtreeH; rH+=Math.max(0,rk.length-1)*vgap(n.depth);
+  var lH=0;for(i=0;i<lk.length;i++)lH+=lk[i].subtreeH; lH+=Math.max(0,lk.length-1)*vgap(n.depth);
+  var ry=n.y+n.h/2-rH/2, ly=n.y+n.h/2-lH/2;
+  for(i=0;i<rk.length;i++){posR(rk[i],n.x+n.w+HGAP,ry);ry+=rk[i].subtreeH+vgap(n.depth);}
+  for(i=0;i<lk.length;i++){posL(lk[i],n.x-HGAP,ly);ly+=lk[i].subtreeH+vgap(n.depth);}
+}
+function posR(n,x,ty){
+  n.x=x; n.y=ty+(n.subtreeH-n.h)/2;
+  if(n.collapsed||n.children.length===0)return;
+  var cy=ty, cx=x+n.w+HGAP;
+  for(var i=0;i<n.children.length;i++){posR(n.children[i],cx,cy);cy+=n.children[i].subtreeH+vgap(n.depth);}
+}
+function posL(n,re,ty){
+  n.x=re-n.w; n.y=ty+(n.subtreeH-n.h)/2;
+  if(n.collapsed||n.children.length===0)return;
+  var cy=ty, nre=n.x-HGAP;
+  for(var i=0;i<n.children.length;i++){posL(n.children[i],nre,cy);cy+=n.children[i].subtreeH+vgap(n.depth);}
+}
+
+// bounds
+function bnd(n,b){
+  b.x1=Math.min(b.x1,n.x); b.y1=Math.min(b.y1,n.y);
+  b.x2=Math.max(b.x2,n.x+n.w); b.y2=Math.max(b.y2,n.y+n.h);
+  if(!n.collapsed)for(var i=0;i<n.children.length;i++)bnd(n.children[i],b);
+}
+
+// SVG helpers
+function el(tag,attrs){
+  var e=document.createElementNS(NS,tag);
+  for(var k in attrs)e.setAttribute(k,attrs[k]);
+  return e;
+}
+function bezR(x1,y1,x2,y2){var dx=x2-x1,cp=dx*BW;return'M'+x1+','+y1+' C'+(x1+cp)+','+y1+' '+(x2-cp)+','+y2+' '+x2+','+y2;}
+function bezL(x1,y1,x2,y2){var dx=x1-x2,cp=dx*BW;return'M'+x1+','+y1+' C'+(x1-cp)+','+y1+' '+(x2+cp)+','+y2+' '+x2+','+y2;}
+
+function palAccent(n){
+  var i=((n.palIdx||0)%8+8)%8;
+  return 'var('+PAL[i]+')';
+}
+
+var isLeftCache=null;
+function renderTree(g,n){
+  if(!n.collapsed){
+    for(var i=0;i<n.children.length;i++){
+      var c=n.children[i];
+      var x1=n.x+n.w,y1=n.y+n.h/2,x2=c.x,y2=c.y+c.h/2;
+      g.appendChild(el('path',{d:c.x>=n.x?bezR(x1,y1,x2,y2):bezL(n.x,y1,c.x+c.w,y2),stroke:'var(--conn)','stroke-width':1.2,fill:'none','stroke-linecap':'round'}));
+      renderTree(g,c);
+    }
+  }
+  var ng=el('g',{'class':'node','data-p':n.path,cursor:'pointer'});
+  var isRoot=n.depth===0;
+
+  ng.appendChild(el('rect',{x:n.x,y:n.y,width:n.w,height:n.h,rx:RX,ry:RX,
+    fill:isRoot?'var(--root-bg)':'var(--node-bg)',
+    stroke:'var(--border)','stroke-width':1,filter:'url(#sh)'}));
+
+  if(!isRoot){
+    var isL=n.x+n.w/2<(layoutRoot?layoutRoot.x+layoutRoot.w/2:VW/2);
+    var ax=isL?n.x+n.w-ACC:n.x, ay=n.y+4, ah=Math.max(1,n.h-8);
+    ng.appendChild(el('rect',{x:ax,y:ay,width:ACC,height:ah,rx:1.5,ry:1.5,fill:palAccent(n)}));
+  }
+
+  var tg=el('g',{});
+  for(var i=0;i<n.lines.length;i++){
+    var tn=el('text',{x:n.x+PADX,y:n.y+PADY+LH-3+i*LH,'font-size':n.fontSize,
+      'font-family':'-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",system-ui,sans-serif',
+      'font-weight':isRoot?'700':(n.depth===1&&i===0)?'600':'400',
+      fill:isRoot?'var(--root-text)':(i===0?'var(--text)':'var(--muted)'),
+      opacity:i===0?1:.75});
+    tn.textContent=n.lines[i]; tg.appendChild(tn);
+  }
+  ng.appendChild(tg);
+
+  if(n.children.length>0){
+    var cx=n.x+n.w+9, cy=n.y+n.h/2;
+    ng.appendChild(el('circle',{cx:cx,cy:cy,r:4,
+      fill:n.collapsed?palAccent(n):'#fff',
+      stroke:palAccent(n),'stroke-width':1.5,'data-act':'toggle','data-p':n.path}));
+    if(n.collapsed)ng.appendChild(el('text',{x:cx,y:cy+4,'font-size':9,fill:'#fff','text-anchor':'middle','font-weight':'600',textContent:String(n.children.length)}));
+  }
+  g.appendChild(ng);
+}
+
+function render(){
+  S.innerHTML=''; _mt=null;
+  VW=window.innerWidth;
+  var wrap=document.getElementById('wrap');
+  var wrapH=wrap.clientHeight||window.innerHeight||600;
+  var cx=VW/2, cy=Math.max(wrapH/2,280);
+  var defs=el('defs',{});
+  defs.innerHTML='<filter id="sh" x="-10%" y="-10%" width="130%" height="130%"><feDropShadow dx="0" dy="1" stdDeviation="2" flood-opacity="0.05"/></filter>';
+  S.appendChild(defs);
+  var rg=el('g',{transform:'translate('+t.dx+','+t.dy+') scale('+t.scale+')'});
+  try{
+    var data=getActiveData();
+    layoutRoot=build(data,0,'r');
+    posRoot(layoutRoot,cx,cy);
+    // Force root's palIdx
+    renderTree(rg,layoutRoot);
+  }catch(err){
+    rg.appendChild(el('text',{x:10,y:30,'font-size':14,fill:'red','font-family':'monospace',textContent:'Error: '+String(err)}));
+  }
+  S.appendChild(rg);
+}
+
+function getActiveData(){
+  if(activeTab==='overview')return dataRoot;
+  var idx=parseInt(activeTab.split('-')[1]);
+  return {topic:dataRoot.topic,children:[dataRoot.children[idx]]};
+}
+
+function fit(){
+  if(!layoutRoot)return;
+  var b={x1:1e9,y1:1e9,x2:-1e9,y2:-1e9}; bnd(layoutRoot,b);
+  var bw=b.x2-b.x1, bh=b.y2-b.y1;
+  if(bw<=0||bh<=0)return;
+  var pad=60;
+  var wrapH=document.getElementById('wrap').clientHeight||window.innerHeight||600;
+  var s=Math.min((VW-pad*2)/bw,(wrapH-pad*2)/bh,1.0);
+  t.scale=Math.max(0.05,s);
+  t.dx=-b.x1*t.scale+pad; t.dy=-b.y1*t.scale+pad;
+  render();
+}
+
+function toggleNode(path){
+  if(collapsed[path])delete collapsed[path];else collapsed[path]=true;
+  render();
+}
+
+function zoomView(fac,cx,cy){
+  var os=t.scale;
+  t.scale=Math.max(0.1,Math.min(3,t.scale*fac));
+  t.dx=cx-(cx-t.dx)*(t.scale/os);
+  t.dy=cy-(cy-t.dy)*(t.scale/os);
+  render();
+}
+
+function findNode(n,p){
+  if(n.path===p)return n;
+  for(var i=0;i<n.children.length;i++){var r=findNode(n.children[i],p);if(r)return r;}
+  return null;
+}
+
+// tabs
+function buildTabs(){
+  var bar=document.getElementById('tabbar'); bar.innerHTML='';
+  var b0=document.createElement('button'); b0.textContent='总览'; b0.className='tab active'; b0.onclick=function(){switchTab('overview');}; bar.appendChild(b0);
+  var kids=dataRoot.children||[];
+  for(var i=0;i<kids.length;i++){
+    var label=kids[i].topic.split('\n')[0]||kids[i].topic||'?';
+    var b=document.createElement('button'); b.textContent=label; b.className='tab';
+    b.onclick=(function(idx){return function(){switchTab('detail-'+idx);};})(i);
+    bar.appendChild(b);
+  }
+}
+function switchTab(tab){
+  activeTab=tab; collapsed={};
+  if(tab==='overview'){
+    var kids=dataRoot.children||[];
+    for(var i=0;i<kids.length;i++)collapsed['r/'+i]=true;
+  }
+  updateTabUI(); render(); setTimeout(fit,60);
+}
+function updateTabUI(){
+  var btns=document.querySelectorAll('#tabbar button');
+  for(var i=0;i<btns.length;i++){
+    var sel=i===0? activeTab==='overview' : activeTab==='detail-'+(i-1);
+    btns[i].classList.toggle('active',sel);
+  }
+}
+
+// events
+var pan=false,px=0,py=0,pdx=0,pdy=0;
+
+S.addEventListener('mousedown',function(e){
+  if(e.button!==0)return;
+  var tr=e.target;
+  if(tr.getAttribute('data-act')==='toggle'){toggleNode(tr.getAttribute('data-p'));return;}
+  var ng=tr.closest('.node');
+  if(ng&&activeTab==='overview'){
+    var p=ng.getAttribute('data-p'), n=findNode(layoutRoot,p);
+    if(n&&n.depth===1){switchTab('detail-'+parseInt(n.path.split('/')[1]));return;}
+  }
+  pan=true; px=e.clientX; py=e.clientY; pdx=t.dx; pdy=t.dy; S.classList.add('panning');
+});
+window.addEventListener('mousemove',function(e){if(!pan)return;t.dx=pdx+(e.clientX-px);t.dy=pdy+(e.clientY-py);render();});
+window.addEventListener('mouseup',function(){pan=false;S.classList.remove('panning');});
+S.addEventListener('wheel',function(e){e.preventDefault();zoomView(e.deltaY<0?1.1:0.9,e.clientX,e.clientY);});
+S.addEventListener('dblclick',function(e){if(e.target===S)fit();});
+
+// toolbar
+document.getElementById('zo').onclick=function(){zoomView(1.3,VW/2,document.getElementById('wrap').clientHeight/2);};
+document.getElementById('zi').onclick=function(){zoomView(0.75,VW/2,document.getElementById('wrap').clientHeight/2);};
+document.getElementById('rz').onclick=function(){t={dx:0,dy:0,scale:1};activeTab='overview';collapsed={};updateTabUI();render();setTimeout(fit,60);};
+document.getElementById('ft').onclick=fit;
+document.getElementById('ct').onclick=function(){
+  if(!layoutRoot)return;
+  t.scale=0.85;
+  var wh=document.getElementById('wrap').clientHeight||600;
+  t.dx=VW/2-layoutRoot.x*t.scale-layoutRoot.w/2*t.scale;
+  t.dy=wh/2-layoutRoot.y*t.scale-layoutRoot.h/2*t.scale;
+  render();
+};
+
+// init
+(function(){
+  try{dataRoot=JSON.parse(document.getElementById('data').textContent).root;}
+  catch(e){dataRoot={topic:'Error',children:[]};}
+  document.title=(dataRoot.topic||'Project').split('\n')[0]+' — Memory Graph';
+  VW=window.innerWidth;
+  buildTabs();
+  var kids=dataRoot.children||[];
+  for(var i=0;i<kids.length;i++)collapsed['r/'+i]=true;
+  activeTab='overview'; updateTabUI();
+  render(); setTimeout(fit,80);
+})();
+
+window.addEventListener('resize',function(){VW=window.innerWidth;render();});
+</script>
+
+</body>
+</html>
