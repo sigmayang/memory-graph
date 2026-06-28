@@ -14,7 +14,7 @@ Auto-build a project knowledge graph and visual mind map from every Claude Code 
 ## Install
 
 ```bash
-git clone https://github.com/sigma-yang/memory-graph.git ~/.claude/skills/memory-graph
+git clone https://github.com/sigmayang/memory-graph.git ~/.claude/skills/memory-graph
 ```
 
 Restart Claude Code. The plugin loads automatically.
